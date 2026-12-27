@@ -84,7 +84,7 @@ class OrderController extends Controller
         }
 
         $removed = $cart ? $cart->removeUnavailableItems() : [];
-        $capped = $cart && config('erpnext.stock_check') && $stock->capCart($cart, always: true);
+        $capped = $cart && config('erpnext.stock_check') && $stock->capCart($cart);
 
         if ($removed || $capped) {
             $stock->notifyRemoved($user, $removed);

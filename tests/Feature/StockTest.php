@@ -11,7 +11,7 @@ use App\Models\User;
 use App\Services\StockService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Http;
-use Illuminate\Support\Facades\Queue;
+use Illuminate\Support\Facades\Bus;
 use Laravel\Sanctum\Sanctum;
 use Tests\TestCase;
 
@@ -26,7 +26,7 @@ class StockTest extends TestCase
         parent::setUp();
 
         config(['erpnext.url' => 'https://erp.test', 'erpnext.stock_check' => true, 'erpnext.warehouse' => 'Stores - LP']);
-        Queue::fake();
+        Bus::fake();
 
         $this->user = User::factory()->create(['erp_customer_id' => 'CUST-1']);
         Sanctum::actingAs($this->user);
@@ -67,7 +67,7 @@ class StockTest extends TestCase
         $this->assertTrue(Product::listable()->where('item_code', 'TPL')->exists());
     }
 
-    public function test_adding_more_than_available_caps_and_notifies_once(): void
+    public function test_every_attempt_above_stock_caps_and_notifies(): void
     {
         $this->postJson('/api/v1/cart/items', ['item_code' => 'FOOD', 'quantity' => 5])
             ->assertCreated()
@@ -77,8 +77,8 @@ class StockTest extends TestCase
         $this->postJson('/api/v1/cart/items', ['item_code' => 'FOOD'])->assertJsonPath('data.items.0.quantity', '3.000');
         $this->patchJson('/api/v1/cart/items/FOOD', ['quantity' => 9])->assertJsonPath('data.items.0.quantity', '3.000');
 
-        Queue::assertPushed(SendPushNotification::class, 1);
-        Queue::assertPushed(SendPushNotification::class, fn ($job) => $job->type === 'stock_limited'
+        Bus::assertDispatchedAfterResponse(SendPushNotification::class, 3);
+        Bus::assertDispatchedAfterResponse(SendPushNotification::class, fn ($job) => $job->type === 'stock_limited'
             && str_contains($job->body, 'المتوفر حاليًا من منتج: أكل هو 3، تمت إضافتها للسلة') && $job->userIds === [$this->user->id]);
     }
 
@@ -87,7 +87,7 @@ class StockTest extends TestCase
         $this->postJson('/api/v1/cart/items', ['item_code' => 'FOOD', 'quantity' => 2])
             ->assertJsonPath('data.items.0.item_name', 'أكل');
 
-        Queue::assertNothingPushed();
+        Bus::assertNothingDispatched();
     }
 
     public function test_cart_shrinks_when_stock_drops(): void
@@ -99,7 +99,7 @@ class StockTest extends TestCase
             ->assertJsonPath('data.items.0.quantity', '1.000')
             ->assertJsonPath('data.items.0.item_name', 'أكل (المتوفر 1 فقط)');
 
-        Queue::assertPushed(SendPushNotification::class, fn ($job) => $job->type === 'stock_limited');
+        Bus::assertDispatchedAfterResponse(SendPushNotification::class, fn ($job) => $job->type === 'stock_limited');
     }
 
     public function test_order_checks_live_stock_and_stops(): void
@@ -117,14 +117,14 @@ class StockTest extends TestCase
         $this->assertSame(0, PendingSync::count());
         $this->assertEquals(2, CartItem::where('erp_item_code', 'FOOD')->value('quantity'));
         $this->assertFalse(CartItem::where('erp_item_code', 'HALF')->exists());
-        Queue::assertPushed(SendPushNotification::class, fn ($job) => $job->type === 'stock_removed' && str_contains($job->body, 'نص كيلو'));
+        Bus::assertDispatchedAfterResponse(SendPushNotification::class, fn ($job) => $job->type === 'stock_removed' && str_contains($job->body, 'نص كيلو'));
 
         // التأكيد التاني بالكمية المعدلة يمشي
         $this->postJson('/api/v1/orders', $this->orderBody())->assertStatus(202);
         $this->assertEquals(2, PendingSync::first()->payload['items'][0]['qty']);
     }
 
-    public function test_order_confirm_always_notifies_even_for_same_quantity(): void
+    public function test_order_confirm_notifies_when_stock_dropped_again(): void
     {
         // إشعار أول على 3، المخزون زاد والزبون زوّد لـ 6، ورجع 3 قبل التأكيد
         $this->postJson('/api/v1/cart/items', ['item_code' => 'FOOD', 'quantity' => 5]);
@@ -138,8 +138,8 @@ class StockTest extends TestCase
         $this->postJson('/api/v1/orders', $this->orderBody())->assertStatus(422);
 
         $this->assertEquals(3, CartItem::where('erp_item_code', 'FOOD')->value('quantity'));
-        Queue::assertPushed(SendPushNotification::class, 2);
-        Queue::assertPushed(SendPushNotification::class, fn ($job) => str_contains($job->body, 'أكل هو 3، وتم تعديل الكمية في السلة'));
+        Bus::assertDispatchedAfterResponse(SendPushNotification::class, 2);
+        Bus::assertDispatchedAfterResponse(SendPushNotification::class, fn ($job) => str_contains($job->body, 'أكل هو 3، وتم تعديل الكمية في السلة'));
     }
 
     public function test_order_uses_local_stock_when_erpnext_is_down(): void

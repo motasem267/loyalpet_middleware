@@ -168,14 +168,11 @@ class StockService
     }
 
     /**
-     * كميات السلة اللي فوق المتوفر بتتقلص للمتوفر، والزبون ياخد إشعار (مرة وحدة لكل كمية).
-     *
-     * $always: وقت تأكيد الطلب الإشعار بيتبعت دايمًا — الطلب بيتوقف، والإشعار هو الطريقة
-     * الوحيدة اللي الزبون يعرف بيها السبب.
+     * كميات السلة اللي فوق المتوفر بتتقلص للمتوفر، والزبون ياخد إشعار بكل منتج اتقلص.
      *
      * @return bool فيه كمية اتغيرت
      */
-    public function capCart(Cart $cart, bool $always = false): bool
+    public function capCart(Cart $cart): bool
     {
         $changed = false;
 
@@ -187,7 +184,7 @@ class StockService
             }
 
             $item->update(['quantity' => $limit]);
-            $this->notifyLimited($cart->user, $item, $limit, always: $always);
+            $this->notifyLimited($cart->user, $item, $limit);
             $changed = true;
         }
 
@@ -195,17 +192,12 @@ class StockService
     }
 
     /**
-     * الكمية اتقلصت للمتوفر — إشعار للزبون (التطبيق ما فيهش مكان يعرض رسالة الخطأ).
-     * ما يتكررش لنفس المنتج إلا لو المتوفر نفسه اتغير.
+     * الكمية اتقلصت للمتوفر — إشعار للزبون (التطبيق ما فيهش مكان يعرض رسالة الخطأ)، مع كل
+     * محاولة يزيد فيها فوق المتوفر. بيتبعت بعد ما رد السلة يوصل للتطبيق (afterResponse)
+     * مش من الطابور: الطابور بيتفرّغ من الـ cron كل دقيقة، فالإشعار كان بيتأخر لحد دقيقة.
      */
-    public function notifyLimited(User $user, CartItem $item, float $available, bool $justAdded = false, bool $always = false): void
+    public function notifyLimited(User $user, CartItem $item, float $available, bool $justAdded = false): void
     {
-        if (! $always && $item->stock_notified_qty !== null && (float) $item->stock_notified_qty === $available) {
-            return;
-        }
-
-        $item->update(['stock_notified_qty' => $available]);
-
         $name = $item->product?->item_name ?? $item->erp_item_code;
         $qty = static::formatQty($available);
 
@@ -213,7 +205,10 @@ class StockService
             ? "المتوفر حاليًا من منتج: {$name} هو {$qty}، تمت إضافتها للسلة، وباقي الكمية ستتوفر قريبًا إن شاء الله."
             : "المتوفر حاليًا من منتج: {$name} هو {$qty}، وتم تعديل الكمية في السلة، وباقي الكمية ستتوفر قريبًا إن شاء الله.";
 
-        SendPushNotification::dispatch('stock_limited', 'الكمية المتوفرة محدودة', $body, [$user->id], $this->productData($item));
+        // المنتج لسه ظاهر (اتقلص مش اتشال)، فالتطبيق يقدر يفتحه من الإشعار
+        $data = $item->product ? ['product_id' => $item->product->id] : [];
+
+        SendPushNotification::dispatchAfterResponse('stock_limited', 'الكمية المتوفرة محدودة', $body, [$user->id], $data);
     }
 
     /**
@@ -227,7 +222,7 @@ class StockService
 
         $list = implode('، ', array_map(fn ($name) => "\"{$name}\"", $names));
 
-        SendPushNotification::dispatch(
+        SendPushNotification::dispatchAfterResponse(
             'stock_removed',
             'منتج غير متوفر',
             (count($names) > 1 ? "المنتجات {$list} غير متوفرة حاليًا وتم حذفها" : "المنتج {$list} غير متوفر حاليًا وتم حذفه")
@@ -239,14 +234,5 @@ class StockService
     public static function formatQty(float $qty): string
     {
         return rtrim(rtrim(number_format($qty, 3, '.', ''), '0'), '.');
-    }
-
-    private function productData(CartItem $item): array
-    {
-        $product = $item->product;
-
-        return $product && Product::openableInApp()->whereKey($product->id)->exists()
-            ? ['product_id' => $product->id]
-            : [];
     }
 }
