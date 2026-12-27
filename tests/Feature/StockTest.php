@@ -124,6 +124,24 @@ class StockTest extends TestCase
         $this->assertEquals(2, PendingSync::first()->payload['items'][0]['qty']);
     }
 
+    public function test_order_confirm_always_notifies_even_for_same_quantity(): void
+    {
+        // إشعار أول على 3، المخزون زاد والزبون زوّد لـ 6، ورجع 3 قبل التأكيد
+        $this->postJson('/api/v1/cart/items', ['item_code' => 'FOOD', 'quantity' => 5]);
+        app(StockService::class)->applyBins([['item_code' => 'FOOD', 'actual_qty' => 6, 'reserved_qty' => 0]]);
+        $this->patchJson('/api/v1/cart/items/FOOD', ['quantity' => 6])->assertJsonPath('data.items.0.quantity', '6.000');
+
+        Http::fake(['erp.test/api/resource/Bin*' => Http::response(['data' => [
+            ['item_code' => 'FOOD', 'actual_qty' => 3, 'reserved_qty' => 0],
+        ]])]);
+
+        $this->postJson('/api/v1/orders', $this->orderBody())->assertStatus(422);
+
+        $this->assertEquals(3, CartItem::where('erp_item_code', 'FOOD')->value('quantity'));
+        Queue::assertPushed(SendPushNotification::class, 2);
+        Queue::assertPushed(SendPushNotification::class, fn ($job) => str_contains($job->body, 'حاليًا 3 فقط، وتم تعديل السلة'));
+    }
+
     public function test_order_uses_local_stock_when_erpnext_is_down(): void
     {
         $this->postJson('/api/v1/cart/items', ['item_code' => 'FOOD', 'quantity' => 2]);

@@ -170,9 +170,12 @@ class StockService
     /**
      * كميات السلة اللي فوق المتوفر بتتقلص للمتوفر، والزبون ياخد إشعار (مرة وحدة لكل كمية).
      *
+     * $always: وقت تأكيد الطلب الإشعار بيتبعت دايمًا — الطلب بيتوقف، والإشعار هو الطريقة
+     * الوحيدة اللي الزبون يعرف بيها السبب.
+     *
      * @return bool فيه كمية اتغيرت
      */
-    public function capCart(Cart $cart): bool
+    public function capCart(Cart $cart, bool $always = false): bool
     {
         $changed = false;
 
@@ -184,7 +187,7 @@ class StockService
             }
 
             $item->update(['quantity' => $limit]);
-            $this->notifyLimited($cart->user, $item, $limit);
+            $this->notifyLimited($cart->user, $item, $limit, always: $always);
             $changed = true;
         }
 
@@ -195,9 +198,9 @@ class StockService
      * الكمية اتقلصت للمتوفر — إشعار للزبون (التطبيق ما فيهش مكان يعرض رسالة الخطأ).
      * ما يتكررش لنفس المنتج إلا لو المتوفر نفسه اتغير.
      */
-    public function notifyLimited(User $user, CartItem $item, float $available, bool $justAdded = false): void
+    public function notifyLimited(User $user, CartItem $item, float $available, bool $justAdded = false, bool $always = false): void
     {
-        if ($item->stock_notified_qty !== null && (float) $item->stock_notified_qty === $available) {
+        if (! $always && $item->stock_notified_qty !== null && (float) $item->stock_notified_qty === $available) {
             return;
         }
 
