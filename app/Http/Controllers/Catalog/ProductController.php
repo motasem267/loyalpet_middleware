@@ -103,7 +103,8 @@ class ProductController extends Controller
         $variants = $product->variants()
             ->where('is_active', true)
             ->where('show_in_app', true)
-            ->get(['id', 'erp_name', 'item_code', 'item_name', 'price', 'image_path', 'attributes']);
+            ->inStock()
+            ->get(['id', 'erp_name', 'item_code', 'item_name', 'price', 'image_path', 'attributes', 'available_qty']);
 
         return response()->json([
             'data' => [

@@ -12,7 +12,7 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 
 #[Fillable([
     'erp_name', 'item_code', 'item_name', 'item_group_erp_name', 'variant_of', 'attributes',
-    'description', 'image_path', 'price', 'is_active',
+    'description', 'image_path', 'price', 'is_active', 'is_stock_item', 'available_qty',
     'show_in_app', 'is_featured', 'featured_order', 'erp_created_at',
 ])]
 class Product extends Model
@@ -28,6 +28,8 @@ class Product extends Model
         return [
             'price' => 'decimal:2',
             'is_active' => 'boolean',
+            'is_stock_item' => 'boolean',
+            'available_qty' => 'float',
             'show_in_app' => 'boolean',
             'is_featured' => 'boolean',
             'attributes' => 'array',
@@ -60,13 +62,15 @@ class Product extends Model
 
     /**
      * المصدر الوحيد لـ "المنتج ده يظهر/يتباع في التطبيق": نشط + show_in_app، ولو Variant
-     * فالقالب بتاعه كمان نشط وظاهر — قالب مخفي بيخفي كل أوزانه/نكهاته معاه.
+     * فالقالب بتاعه كمان نشط وظاهر — قالب مخفي بيخفي كل أوزانه/نكهاته معاه. والمخلّص من
+     * المخزن ما يظهرش (inStock).
      */
     #[Scope]
     protected function visibleInApp(Builder $query): void
     {
         $query->where('is_active', true)
             ->where('show_in_app', true)
+            ->inStock()
             ->where(fn (Builder $q) => $q->whereNull('variant_of')
                 ->orWhereHas('template', fn (Builder $t) => $t->where('is_active', true)->where('show_in_app', true)));
     }
@@ -81,7 +85,26 @@ class Product extends Model
         $query->visibleInApp()
             ->whereNull('variant_of')
             ->where(fn (Builder $q) => $q->whereDoesntHave('variants')
-                ->orWhereHas('variants', fn (Builder $v) => $v->where('is_active', true)->where('show_in_app', true)));
+                ->orWhereHas('variants', fn (Builder $v) => $v->where('is_active', true)->where('show_in_app', true)->inStock()));
+    }
+
+    /**
+     * available_qty = null بلا حد (قالب، خدمة، أو الفحص مقفول). المتوفر محسوب في StockService.
+     */
+    #[Scope]
+    protected function inStock(Builder $query): void
+    {
+        if (config('erpnext.stock_check')) {
+            $query->where(fn (Builder $q) => $q->whereNull('available_qty')->orWhere('available_qty', '>', 0));
+        }
+    }
+
+    /**
+     * أقصى كمية ينفع تتطلب من التطبيق — null = بلا حد.
+     */
+    public function stockLimit(): ?float
+    {
+        return config('erpnext.stock_check') && $this->available_qty !== null ? (float) $this->available_qty : null;
     }
 
     /**

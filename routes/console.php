@@ -15,3 +15,6 @@ Schedule::command('sync:process')->everyMinute();
 // بديل أبسط من Supervisor: يفرّغ أي jobs عالقة في الطابور كل دقيقة بدل ما يحتاج
 // process دائم شغّال طول الوقت — تأخير أقصاه دقيقة، مقابل صفر إعداد إضافي على السيرفر.
 Schedule::command('queue:work --stop-when-empty --tries=3')->everyMinute()->withoutOverlapping();
+
+// احتياطي لتحديثات المخزون الفورية (Bin من ERPNext) — لو حدث ضاع، الكميات تتصلح خلال 5 دقايق
+Schedule::command('sync:stock')->everyFiveMinutes()->withoutOverlapping();

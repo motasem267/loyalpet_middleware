@@ -7,7 +7,7 @@ use Illuminate\Database\Eloquent\Casts\Attribute;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
-#[Fillable(['cart_id', 'erp_item_code', 'quantity', 'price_at_add'])]
+#[Fillable(['cart_id', 'erp_item_code', 'quantity', 'price_at_add', 'stock_notified_qty'])]
 class CartItem extends Model
 {
     protected $appends = ['line_total'];

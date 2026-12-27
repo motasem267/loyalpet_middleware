@@ -15,6 +15,7 @@ use App\Models\User;
 use App\Services\ERPNextService;
 use App\Services\FirebaseService;
 use App\Services\OrderTelegramNotifier;
+use App\Services\StockService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -64,6 +65,7 @@ class WebhookController extends Controller
             'Item Group' => $this->handleItemGroupUpdate($data),
             'Product Bundle' => $this->handleProductBundleUpdate($data, $erp),
             'Delivery Zone' => $this->handleDeliveryZoneUpdate($data),
+            'Bin' => $this->handleStockUpdate($data),
             'Wallet Transaction', 'Vet Appointment', 'Hotel Booking' => $this->logAuditEvent($doctype, $data),
             default => Log::info('[Webhook:erp] doctype غير معالج: '.($doctype ?? 'null')),
         };
@@ -444,6 +446,7 @@ class WebhookController extends Controller
                 'image_path' => ($data['image'] ?? null) ?: null,
                 'price' => $data['standard_rate'] ?? 0,
                 'is_active' => ! ($data['disabled'] ?? false),
+                'is_stock_item' => (bool) ($data['is_stock_item'] ?? false),
                 'show_in_app' => (bool) ($data['custom_show_in_app'] ?? true),
                 'is_featured' => (bool) ($data['custom_is_featured'] ?? false),
                 'featured_order' => (int) ($data['custom_featured_order'] ?? 0),
@@ -451,6 +454,27 @@ class WebhookController extends Controller
                 'updated_at' => now(),
             ]
         );
+
+        // Maintain Stock ممكن يكون اتغير
+        app(StockService::class)->recompute([$data['item_code'] ?? $data['name']]);
+    }
+
+    /**
+     * تغيّر كمية في المخزن — من hooks تطبيق loyalpet (حركة مخزون، حجز/إلغاء طلب...)، مش من
+     * Webhook على Bin: ERPNext بيحدّث Bin بـ db_set فالويبهوك العادي ما بيشتغلش.
+     * الشكل: {"doctype": "Bin", "items": [{item_code, warehouse, actual_qty, reserved_qty}]}
+     * أو سطر Bin واحد. مخازن غير مخزن الأونلاين بتتجاهل. sync:stock كل 5 دقايق احتياطي.
+     */
+    private function handleStockUpdate(array $data): void
+    {
+        $bins = collect($data['items'] ?? [$data])
+            ->filter(fn ($bin) => is_array($bin) && ! empty($bin['item_code']) && ($bin['warehouse'] ?? null) === config('erpnext.warehouse'))
+            ->values()
+            ->all();
+
+        if ($bins !== []) {
+            app(StockService::class)->applyBins($bins);
+        }
     }
 
     /**
@@ -626,6 +650,9 @@ class WebhookController extends Controller
                 'qty' => $row['qty'] ?? 1,
             ])->all()
         );
+
+        // المكوّنات أو كمياتها اتغيرت = المتوفر من الباقة اتغير
+        app(StockService::class)->recompute([$doc['new_item_code']]);
     }
 
     /**

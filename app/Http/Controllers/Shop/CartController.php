@@ -7,19 +7,26 @@ use App\Models\Cart;
 use App\Models\CartItem;
 use App\Models\Product;
 use App\Services\CouponService;
+use App\Services\StockService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Validation\ValidationException;
 
 class CartController extends Controller
 {
-    public function index(Request $request): JsonResponse
+    public function index(Request $request, StockService $stock): JsonResponse
     {
         $cart = Cart::where('user_id', $request->user()->id)
             ->where('status', 'active')
             ->first();
 
         $removed = $cart ? $cart->removeUnavailableItems() : [];
+
+        // الكمية في المخزن ممكن تكون نقصت من وقت الإضافة — السلة بتتعدل والزبون ياخد إشعار
+        if ($cart) {
+            $stock->notifyRemoved($request->user(), $removed);
+            $stock->capCart($cart);
+        }
 
         $cart?->load('items.product');
 
@@ -30,7 +37,7 @@ class CartController extends Controller
         ]);
     }
 
-    public function store(Request $request): JsonResponse
+    public function store(Request $request, StockService $stock): JsonResponse
     {
         $validated = $request->validate([
             'item_code' => ['required', 'string'],
@@ -61,22 +68,31 @@ class CartController extends Controller
             'status' => 'active',
         ]);
 
-        $quantity = $validated['quantity'] ?? 1;
         $item = $cart->items()->where('erp_item_code', $validated['item_code'])->first();
+        $quantity = (float) ($item?->quantity ?? 0) + ($validated['quantity'] ?? 1);
+
+        // أكتر من المتوفر: المنتج بينضاف بالكمية المتوفرة بس، والزبون ياخد إشعار بيها
+        $limit = $product->stockLimit();
+        $capped = $limit !== null && $quantity > $limit;
+        $quantity = $capped ? $limit : $quantity;
 
         if ($item) {
             // بنحدّث السعر لآخر سعر معروف للمنتج كل مرة — مش بس نزوّد الكمية،
             // وإلا الكمية الجديدة تتحسب بسعر قديم مجمّد من أول إضافة.
             $item->update([
-                'quantity' => $item->quantity + $quantity,
+                'quantity' => $quantity,
                 'price_at_add' => $product->price,
             ]);
         } else {
-            $cart->items()->create([
+            $item = $cart->items()->create([
                 'erp_item_code' => $validated['item_code'],
                 'quantity' => $quantity,
                 'price_at_add' => $product->price,
             ]);
+        }
+
+        if ($capped) {
+            $stock->notifyLimited($request->user(), $item->setRelation('product', $product), $limit, justAdded: true);
         }
 
         // الكوبونات ما تنطبقش مع الباقات — إضافة باقة لسلة فيها كوبون بتشيله، والتطبيق بينبّه الزبون
@@ -92,15 +108,21 @@ class CartController extends Controller
         return response()->json(['data' => $this->transformCart($cart, $couponRemoved)], 201);
     }
 
-    public function update(Request $request, string $itemCode): JsonResponse
+    public function update(Request $request, string $itemCode, StockService $stock): JsonResponse
     {
         $validated = $request->validate([
             'quantity' => ['required', 'numeric', 'min:0.001'],
         ]);
 
         $cartItem = $this->findCartItem($request, $itemCode);
+        $limit = $cartItem->product?->stockLimit();
+        $capped = $limit !== null && (float) $validated['quantity'] > $limit;
 
-        $cartItem->update(['quantity' => $validated['quantity']]);
+        $cartItem->update(['quantity' => $capped ? $limit : $validated['quantity']]);
+
+        if ($capped) {
+            $stock->notifyLimited($request->user(), $cartItem, $limit);
+        }
 
         $cart = $cartItem->cart->load('items.product');
 
@@ -201,7 +223,7 @@ class CartController extends Controller
         $items = collect($cart?->items ?? [])->map(fn (CartItem $item) => [
             'id' => $item->id,
             'item_code' => $item->erp_item_code,
-            'item_name' => $item->product?->item_name,
+            'item_name' => $this->itemName($item),
             'image_url' => $item->product?->image_url,
             'quantity' => $item->quantity,
             'price_at_add' => $item->price_at_add,
@@ -228,6 +250,20 @@ class CartController extends Controller
             'coupon_blocked_reason' => $allowed ? null : CouponService::BLOCKED_REASON,
             'coupon_removed_message' => $couponRemoved,
         ];
+    }
+
+    /**
+     * التطبيق ما فيهش مكان يعرض رسالة — فلما الكمية توصل للمتوفر، المتبقي بيتكتب في الاسم
+     * نفسه داخل السلة: "رويال كانين (المتوفر 3 فقط)".
+     */
+    private function itemName(CartItem $item): ?string
+    {
+        $name = $item->product?->item_name;
+        $limit = $item->product?->stockLimit();
+
+        return $name !== null && $limit !== null && (float) $item->quantity >= $limit
+            ? $name.' (المتوفر '.StockService::formatQty($limit).' فقط)'
+            : $name;
     }
 
     private function money(float $amount): string

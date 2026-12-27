@@ -14,4 +14,11 @@ return [
 
     // نفس القيمة المستخدمة في webhook_secret وقت تسجيل الـ Webhook في ERPNext — للتحقق من التوقيع
     'webhook_secret' => env('ERPNEXT_WEBHOOK_SECRET'),
+
+    // المخزن اللي التطبيق بيبيع منه — الكميات (Bin) بتتقري منه بس
+    'warehouse' => env('ERPNEXT_WAREHOUSE', 'Stores - LP'),
+
+    // إخفاء المنتجات المخلّصة وتحديد الكمية في السلة. بيتفعّل بعد أول "php artisan sync:stock"
+    // — قبلها ما فيش كميات محسوبة. false = يرجع كل حاجة زي قبل (مفتاح طوارئ).
+    'stock_check' => (bool) env('STOCK_CHECK_ENABLED', false),
 ];

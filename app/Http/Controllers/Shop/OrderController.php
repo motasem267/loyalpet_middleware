@@ -10,6 +10,7 @@ use App\Models\Product;
 use App\Services\CouponService;
 use App\Services\ERPNextService;
 use App\Services\OrderTelegramNotifier;
+use App\Services\StockService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -42,7 +43,7 @@ class OrderController extends Controller
      * إنشاء طلب من السلة النشطة الحالية — الكتابة دايمًا عبر الطابور (pending_syncs)،
      * مش نداء مباشر لـ ERPNext، حتى مع وجود إنترنت.
      */
-    public function store(Request $request, CouponService $coupons): JsonResponse
+    public function store(Request $request, CouponService $coupons, StockService $stock): JsonResponse
     {
         try {
             $validated = $request->validate([
@@ -74,11 +75,24 @@ class OrderController extends Controller
             ->where('status', 'active')
             ->first();
 
-        // منتج اتخفى/اتوقف بعد ما اتضاف للسلة: بيتشال، وبنوقف الطلب عشان الزبون يشوف
-        // السلة والمجموع الجديد قبل ما يأكد — مش نبعت طلب ناقص من غير ما يعرف
-        if ($cart && ($removed = $cart->removeUnavailableItems())) {
+        // الكمية في المخزن بتتقري مباشرة من ERPNext قبل التأكيد (ممكن تكون نقصت من وقت
+        // الإضافة للسلة). منتج خلص أو اتخفى بيتشال، وكمية فوق المتوفر بتتقلص — والطلب بيتوقف
+        // عشان الزبون يرجع يشوف السلة والمجموع الجديد قبل ما يأكد، ويوصله إشعار بالتغيير
+        // (التطبيق بيعرض رسالة عامة لأي خطأ هنا).
+        if ($cart && config('erpnext.stock_check')) {
+            $stock->refreshLive($cart->items()->pluck('erp_item_code')->all());
+        }
+
+        $removed = $cart ? $cart->removeUnavailableItems() : [];
+        $capped = $cart && config('erpnext.stock_check') && $stock->capCart($cart);
+
+        if ($removed || $capped) {
+            $stock->notifyRemoved($user, $removed);
+
             throw ValidationException::withMessages([
-                'cart' => ['منتجات ما عادش متاحة وتشالت من السلة: '.implode('، ', $removed).' — راجع السلة وأكمل الطلب'],
+                'cart' => [$removed
+                    ? 'منتجات ما عادش متاحة وتشالت من السلة: '.implode('، ', $removed).' — راجع السلة وأكمل الطلب'
+                    : 'الكمية المتوفرة من بعض المنتجات أقل من المطلوب وتم تعديل السلة — راجع السلة وأكمل الطلب'],
             ]);
         }
 
