@@ -79,7 +79,7 @@ class StockTest extends TestCase
 
         Queue::assertPushed(SendPushNotification::class, 1);
         Queue::assertPushed(SendPushNotification::class, fn ($job) => $job->type === 'stock_limited'
-            && str_contains($job->body, 'تمت إضافة 3 فقط من "أكل"') && $job->userIds === [$this->user->id]);
+            && str_contains($job->body, 'المتوفر حاليًا من منتج: أكل هو 3، تمت إضافتها للسلة') && $job->userIds === [$this->user->id]);
     }
 
     public function test_name_is_plain_below_the_limit(): void
@@ -139,7 +139,7 @@ class StockTest extends TestCase
 
         $this->assertEquals(3, CartItem::where('erp_item_code', 'FOOD')->value('quantity'));
         Queue::assertPushed(SendPushNotification::class, 2);
-        Queue::assertPushed(SendPushNotification::class, fn ($job) => str_contains($job->body, 'حاليًا 3 فقط، وتم تعديل السلة'));
+        Queue::assertPushed(SendPushNotification::class, fn ($job) => str_contains($job->body, 'أكل هو 3، وتم تعديل الكمية في السلة'));
     }
 
     public function test_order_uses_local_stock_when_erpnext_is_down(): void
